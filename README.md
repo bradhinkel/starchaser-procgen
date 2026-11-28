@@ -1,3 +1,25 @@
+# starchaser-procgen
+
+This is the [StarChaser](https://github.com/bradhinkel/starchaser) fork of OpenAI Procgen. It adds a read-only
+**state export for Starpilot**; game logic is unchanged. Results produced with this fork are not standard Procgen
+benchmarks.
+
+When `env_name="starpilot"`, five extra info arrays are available from `env.get_info()`:
+
+| key | dtype, shape | contents |
+|---|---|---|
+| `sc_player` | float32 [8] | x, y, vx, vy, rx, ry, health, alive |
+| `sc_entities` | float32 [64, 10] | type, x, y, vx, vy, rx, ry, health, occluded, valid (unused rows have valid = 0) |
+| `sc_counts` | int32 [10] | live entities per type id 0..9 (uncapped) |
+| `sc_meta` | float32 [4] | cur_time, scroll offset, export candidates before the 64-row cap, cloud cover |
+| `sc_event` | float32 [4] | for the step that just ended: death type (-1 none), level complete, episode length, done |
+
+Units are world units (Starpilot is a fixed 16x16 box; x right, y up); velocities are displacement per step.
+Full definition: `procgen/src/starchaser_export.h`. Changed files: `procgen/src/starchaser_export.h` (new),
+`procgen/src/vecgame.cpp` (registers the info types), `procgen/src/games/starpilot.cpp` (fills them in `observe()`).
+
+---
+
 **Status:** Maintenance (expect bug fixes and minor updates)
 
 # Procgen Benchmark

@@ -2,6 +2,8 @@
 #include "cpp-utils.h"
 #include "vecoptions.h"
 #include "game.h"
+#include "starchaser_export.h"
+#include <cstring>
 
 const int32_t END_OF_BUFFER = 0xCAFECAFE;
 
@@ -279,6 +281,35 @@ VecGame::VecGame(int _nenvs, VecOptions opts) {
         s.low.uint8 = 0;
         s.high.uint8 = 255;
         info_types.push_back(s);
+    }
+
+    // StarChaser state export (see starchaser_export.h). Only registered for a pure starpilot env.
+    if (env_name == "starpilot") {
+        auto add_info = [&](const char *name, int dtype, int ndim, int d0, int d1) {
+            struct libenv_tensortype s;
+            memset(&s, 0, sizeof(s));
+            strcpy(s.name, name);
+            s.ndim = ndim;
+            s.shape[0] = d0;
+            s.shape[1] = d1;
+            if (dtype == LIBENV_DTYPE_FLOAT32) {
+                s.scalar_type = LIBENV_SCALAR_TYPE_REAL;
+                s.dtype = LIBENV_DTYPE_FLOAT32;
+                s.low.float32 = -1e9f;
+                s.high.float32 = 1e9f;
+            } else {
+                s.scalar_type = LIBENV_SCALAR_TYPE_DISCRETE;
+                s.dtype = LIBENV_DTYPE_INT32;
+                s.low.int32 = 0;
+                s.high.int32 = INT32_MAX;
+            }
+            info_types.push_back(s);
+        };
+        add_info("sc_player", LIBENV_DTYPE_FLOAT32, 1, SC_PLAYER_FIELDS, 0);
+        add_info("sc_entities", LIBENV_DTYPE_FLOAT32, 2, SC_MAX_E, SC_E_FIELDS);
+        add_info("sc_counts", LIBENV_DTYPE_INT32, 1, SC_N_TYPES, 0);
+        add_info("sc_meta", LIBENV_DTYPE_FLOAT32, 1, SC_META_FIELDS, 0);
+        add_info("sc_event", LIBENV_DTYPE_FLOAT32, 1, SC_EVENT_FIELDS, 0);
     }
 
     int level_seed_low = 0;

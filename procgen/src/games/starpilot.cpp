@@ -1,5 +1,7 @@
 #include "../basic-abstract-game.h"
 #include "../assetgen.h"
+#include "../starchaser_export.h"
+#include <cstring>
 
 const std::string NAME = "starpilot";
 
@@ -132,6 +134,8 @@ class StarPilotGame : public BasicAbstractGame {
             step_data.level_complete = true;
         } else if (is_lethal(obj)) {
             step_data.done = true;
+            if (sc_death_type < 0)
+                sc_death_type = obj->type;  // StarChaser export: what killed the ship
         }
     }
 
@@ -366,6 +370,7 @@ class StarPilotGame : public BasicAbstractGame {
     }
 
     void game_step() override {
+        sc_death_type = -1;
         BasicAbstractGame::game_step();
 
         bool is_firing = special_action != 0;
@@ -427,6 +432,118 @@ class StarPilotGame : public BasicAbstractGame {
             finish->x = main_width + finish->rx;
             entities.push_back(finish);
         }
+
+        // StarChaser export: remember how this step ended (Game::step() may reset before observe()).
+        sc_ev_level_complete = step_data.level_complete ? 1 : 0;
+        sc_ev_len = cur_time;
+    }
+
+    // ---------------- StarChaser state export (read-only; see starchaser_export.h) ----------------
+    int sc_death_type = -1;
+    int sc_ev_level_complete = 0;
+    int sc_ev_len = 0;
+
+    static int sc_priority(int type) {
+        if (type == BULLET2 || type == BULLET3)
+            return 0;
+        if (type == FLYER || type == FAST_FLYER || type == TURRET)
+            return 1;
+        if (type == METEOR)
+            return 2;
+        if (type == CLOUD)
+            return 3;
+        if (type == FINISH_LINE)
+            return 4;
+        if (type == BULLET_PLAYER)
+            return 5;
+        return -1;  // player, explosions: not exported as entities
+    }
+
+    static float sc_overlap_frac(const Entity &e, const Entity &c) {
+        float ox = std::min(e.x + e.rx, c.x + c.rx) - std::max(e.x - e.rx, c.x - c.rx);
+        float oy = std::min(e.y + e.ry, c.y + c.ry) - std::max(e.y - e.ry, c.y - c.ry);
+        if (ox <= 0 || oy <= 0)
+            return 0.0f;
+        return (ox * oy) / (4.0f * e.rx * e.ry);
+    }
+
+    void observe() override {
+        Game::observe();
+        auto it = info_name_to_offset.find("sc_player");
+        if (it == info_name_to_offset.end())
+            return;
+
+        float *pl = (float *)(info_bufs[it->second]);
+        float *ents = (float *)(info_bufs[info_name_to_offset.at("sc_entities")]);
+        int32_t *counts = (int32_t *)(info_bufs[info_name_to_offset.at("sc_counts")]);
+        float *meta = (float *)(info_bufs[info_name_to_offset.at("sc_meta")]);
+        float *ev = (float *)(info_bufs[info_name_to_offset.at("sc_event")]);
+
+        pl[0] = agent->x;
+        pl[1] = agent->y;
+        pl[2] = agent->vx;
+        pl[3] = agent->vy;
+        pl[4] = agent->rx;
+        pl[5] = agent->ry;
+        pl[6] = 1.0f;  // Starpilot has no ship health: any lethal contact ends the episode
+        pl[7] = 1.0f;  // after a reset this is the new episode's live ship
+
+        memset(ents, 0, sizeof(float) * SC_MAX_E * SC_E_FIELDS);
+        memset(counts, 0, sizeof(int32_t) * SC_N_TYPES);
+
+        std::vector<std::shared_ptr<Entity>> clouds;
+        for (auto &e : entities) {
+            if (e->type >= 0 && e->type < SC_N_TYPES)
+                counts[e->type] += 1;
+            if (e->type == CLOUD)
+                clouds.push_back(e);
+        }
+
+        float cloud_cover = 0.0f;
+        for (auto &c : clouds)
+            cloud_cover += (4.0f * c->rx * c->ry) / (main_width * main_height);
+
+        int n = 0, candidates = 0;
+        for (int pr = 0; pr <= 5; pr++) {
+            for (auto &e : entities) {
+                if (sc_priority(e->type) != pr)
+                    continue;
+                candidates++;
+                if (n >= SC_MAX_E)
+                    continue;
+                float occ = 0.0f;
+                if (e->type != CLOUD) {
+                    for (auto &c : clouds) {
+                        if (sc_overlap_frac(*e, *c) >= 0.8f) {
+                            occ = 1.0f;
+                            break;
+                        }
+                    }
+                }
+                float *row = ents + n * SC_E_FIELDS;
+                row[0] = (float)e->type;
+                row[1] = e->x;
+                row[2] = e->y;
+                row[3] = e->vx;
+                row[4] = e->vy;
+                row[5] = e->rx;
+                row[6] = e->ry;
+                row[7] = e->health;
+                row[8] = occ;
+                row[9] = 1.0f;
+                n++;
+            }
+        }
+
+        meta[0] = (float)cur_time;
+        meta[1] = cur_time * hp_slow_v * V_SCALE;  // how far the slow layer (meteors/clouds/turrets) has drifted
+        meta[2] = (float)candidates;
+        meta[3] = cloud_cover;
+
+        ev[0] = episode_done ? (float)sc_death_type : -1.0f;
+        ev[1] = episode_done ? (float)sc_ev_level_complete : 0.0f;
+        ev[2] = episode_done ? (float)sc_ev_len : 0.0f;
+        ev[3] = episode_done ? 1.0f : 0.0f;
     }
 
     void serialize(WriteBuffer *b) override {
